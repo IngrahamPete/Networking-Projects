@@ -1,354 +1,154 @@
-# Network Design & Implementation Project
+# Campus network in Cisco Packet Tracer
 
-## Inter-VLAN Routing with VLSM (Router-on-a-Stick)
+I planned four VLANs for **215 endpoints** and connected them to one router through an 802.1Q trunk. The router provides a gateway and a DHCP pool for each VLAN. The switch and router screenshots show all four VLANs on the trunk and all four subinterfaces up. The [recorded ping](#verification) shows four replies from the student gateway.
 
-**Author:** Pete Ingraham
-**Classification:** Educational / Training Exercise  
-**Version:** 1.0  
+## Address plan
 
----
+I used variable-length subnet masking (VLSM) and allocated the largest subnet first within `10.50.0.0/16`. Each subnet reserves its first usable address for the router. A /26 is just large enough for Staff: 64 addresses minus the network, broadcast and gateway leave 61 client addresses for 60 devices.
 
-## 1. Executive Summary
+| VLAN | Group | Endpoints needed | Subnet | Gateway | DHCP range | Spare leases |
+| ---: | --- | ---: | --- | --- | --- | ---: |
+| 10 | Students | 120 | `10.50.0.0/25` | `10.50.0.1` | .2–.126 | 5 |
+| 20 | Staff | 60 | `10.50.0.128/26` | `10.50.0.129` | .130–.190 | 1 |
+| 30 | Admin | 25 | `10.50.0.192/27` | `10.50.0.193` | .194–.222 | 4 |
+| 40 | Servers | 10 | `10.50.0.224/28` | `10.50.0.225` | .226–.238 | 3 |
 
-This project documents the design and implementation of a segmented network using **VLSM (Variable Length Subnet Masking)** and **Inter-VLAN Routing** with a **Router-on-a-Stick** configuration. The goal was to divide the company’s base network into multiple subnetworks based on department size, assign each department to its own VLAN, and enable communication between VLANs through router subinterfaces.
+The abbreviated ranges above all begin with `10.50.0`. The four pools can serve 228 clients if no other addresses are reserved. The block `10.50.0.240/28` is unallocated. Its addresses are separate from the 13 spare leases inside the four pools.
 
-The company was provided with the base network **10.50.0.0/16**. Different departments required different numbers of host addresses, so VLSM was used to allocate address space efficiently. The departments included **Students, Staff, Admin, and Servers**, each with different host requirements.
+[Run the address-plan check](verify_plan.py) with `python3 verify_plan.py`. This validates the subnet math, not the running devices.
 
-After subnet allocation, VLANs were created on the switch, access ports were assigned, and a trunk port was configured between the switch and router. The router was then configured with subinterfaces using **802.1Q encapsulation** so it could route traffic between VLANs. DHCP was also configured to dynamically assign IP addresses to hosts in each VLAN.
+![Original subnet planning worksheet](https://github.com/user-attachments/assets/d7967f36-3929-42e1-932c-5392ee0bf166)
 
-Testing confirmed that hosts could successfully receive addresses and communicate with their default gateways and other VLANs, demonstrating that the router-on-a-stick implementation was functioning correctly.
+## Topology
 
----
+![Packet Tracer topology with a router, an HQ switch and four example endpoints](https://github.com/user-attachments/assets/0931e59f-fd2a-48f4-8174-dd08cfb0dacb)
 
-## 2. Scope & Objectives
+The simulated topology uses one example PC per VLAN. The host counts above are design requirements, not a claim that 215 PCs were deployed. A frame entering an access port belongs to one VLAN. On the uplink, the switch tags traffic for that VLAN so the router can use the matching subinterface.
 
-### 2.1 Scope
+## Switch
 
-#### In Scope
-- VLSM subnet planning
-- VLAN creation on the switch
-- Access port assignment
-- Trunk port configuration
-- Router-on-a-Stick configuration
-- DHCP configuration for each subnet
-- Inter-VLAN communication testing
+I created VLANs 10, 20, 30 and 40, assigned the four example PCs to separate access ports and used Fa0/24 as the router uplink. The following is a reconstruction of the four-port layout in the verification output.
 
-#### Out of Scope
-- WAN connectivity
-- Internet access configuration
-- Advanced routing protocols
-- Security ACL implementation
-- Wireless network design
-
-### 2.2 Objectives
-
-- Subnet the base network using VLSM
-- Allocate address space efficiently based on department size
-- Create VLANs for each department
-- Configure switch access and trunk ports
-- Configure router subinterfaces for inter-VLAN routing
-- Configure DHCP pools for automatic host addressing
-- Verify connectivity using ping tests
-
----
-
-## 3. Base Network & Planning
-
-### Company Base Network
-`10.50.0.0/16`
-
-The base network was provided for the company, and it needed to be divided among departments with different host requirements.
-
-### Department Host Requirements
-
-| Department | Required Hosts |
-|---|---:|
-| Students | 120 |
-| Staff | 60 |
-| Admin | 25 |
-| Servers | 10 |
-
-Because the departments require different numbers of hosts, **VLSM** was used instead of assigning equal-sized subnets.
-
----
-
-## 4. CIDR and Subnetting Overview
-
-This subnetting process is accomplished using **CIDR (Classless Inter-Domain Routing)** notation.
-
-CIDR is written as an IP address followed by a forward slash and a number, such as `192.168.0.0/24`. The number after the slash represents how many bits are used for the **network portion** of the address.
-
-For example:
-
-- A prefix of `/24` means the first 24 bits identify the network.
-- Since IPv4 addresses are 32 bits total, that leaves 8 bits for hosts.
-- `2^8 = 256` total addresses are available in that subnet.
-
-### Common Subnet Sizes
-
-| Prefix | Total Addresses |
-|---|---:|
-| /24 | 256 |
-| /25 | 128 |
-| /26 | 64 |
-| /27 | 32 |
-| /28 | 16 |
-| /29 | 8 |
-| /30 | 4 |
-| /31 | 2 |
-| /32 | 1 |
-
-### Important Notes
-
-- As the prefix number increases, more bits are used for the network portion.
-- This leaves fewer bits available for hosts.
-- As the prefix number decreases, more host addresses become available.
-
-Examples:
-
-- `/32` identifies a single host address.
-- `/30` provides 4 total addresses, with 2 usable addresses after excluding the network and broadcast addresses. This is often used for point-to-point links.
-
----
-
-## 5. VLSM Subnetting Plan
-
-### Step 1: Start With the Largest Department
-
-When using VLSM, subnetting begins with the **largest host requirement first**. This prevents fragmentation and ensures efficient use of the available address space.
-
-The department with the largest host requirement is:
-
-- **Students: 120 hosts**
-
-To support at least 120 usable addresses, the smallest appropriate subnet is:
-
-- **/25**
-- 128 total addresses
-- 126 usable addresses
-
-Since 126 usable addresses is enough for 120 hosts, `/25` is the correct choice.
-
-### Example: Students Subnet
-
-- **Network Address:** `10.50.0.0/25`
-- **Subnet Mask:** `255.255.255.128`
-- **Usable Range:** `10.50.0.1 - 10.50.0.126`
-- **Broadcast Address:** `10.50.0.127`
-- **Default Gateway:** `10.50.0.1`
-
-The network address identifies the subnet itself.  
-The broadcast address is used to communicate with all devices in that subnet.  
-The usable range is assigned to hosts.  
-The default gateway is typically the first usable IP address and is assigned to the router subinterface.
-
-### Final VLSM Allocation
-
-| Department | Hosts Needed | Prefix | Subnet Mask | Network Address | Usable Host Range | Broadcast Address | Default Gateway |
-|---|---:|---|---|---|---|---|---|
-| Students | 120 | /25 | 255.255.255.128 | 10.50.0.0 | 10.50.0.1 - 10.50.0.126 | 10.50.0.127 | 10.50.0.1 |
-| Staff | 60 | /26 | 255.255.255.192 | 10.50.0.128 | 10.50.0.129 - 10.50.0.190 | 10.50.0.191 | 10.50.0.129 |
-| Admin | 25 | /27 | 255.255.255.224 | 10.50.0.192 | 10.50.0.193 - 10.50.0.222 | 10.50.0.223 | 10.50.0.193 |
-| Servers | 10 | /28 | 255.255.255.240 | 10.50.0.224 | 10.50.0.225 - 10.50.0.238 | 10.50.0.239 | 10.50.0.225 |
-
-This plan efficiently uses address space while meeting the needs of each department.
-
----
-
-## VLSM Planning Diagram
-
-![VLSM Planning Diagram]<img width="1275" height="365" alt="image" src="https://github.com/user-attachments/assets/d7967f36-3929-42e1-932c-5392ee0bf166" />
-
----
-
-## 6. VLAN Design
-
-Each department was assigned its own VLAN to separate broadcast domains and improve network organization.
-
-### VLAN Assignment Plan
-
-| VLAN ID | Department |
-|---|---|
-| 10 | Students |
-| 20 | Staff |
-| 30 | Admin |
-| 40 | Servers |
-
-Creating separate VLANs means that devices in one VLAN cannot communicate directly with devices in another VLAN unless routing is configured.
-
----
-
-## 7. Why Trunking Is Required
-
-Because the network contains multiple VLANs, the router must be able to receive traffic from each VLAN and determine where that traffic belongs.
-
-A standard access link can only carry traffic for one VLAN. To allow traffic from multiple VLANs to travel between the switch and router, a **trunk link** is required.
-
-### Trunking and 802.1Q
-
-Trunk links use **802.1Q tagging**. This process adds a VLAN tag to each Ethernet frame so that the receiving device knows which VLAN the frame belongs to.
-
-This allows one physical link between the switch and router to carry traffic for all VLANs.
-
----
-
-## 8. Switch Configuration
-
-### 8.1 Create VLANs on the Switch
-
-The first step in Packet Tracer was to select the HQ switch and create the VLANs for each department.
-
-Example switch CLI process:
-
-```bash
+```text
 enable
 configure terminal
 vlan 10
-name Students
+ name Students
 vlan 20
-name Staff
+ name Staff
 vlan 30
-name Admin
+ name Admin
 vlan 40
-name Servers
-```
-````markdown
-## 8. Switch Configuration
-
-### 8.1 Create VLANs on the Switch
-
-```bash
-enable
-configure terminal
-vlan 10
-name Students
-vlan 20
-name Staff
-vlan 30
-name Admin
-vlan 40
-name Servers
-````
-
-![VLAN Creation on Switch](https://github.com/user-attachments/assets/1d700a2f-476e-44e6-80cf-d04815ed8603)
-
-### 8.2 Assign Access Ports to VLANs
-
-```bash
-interface range fa0/1-10
-switchport mode access
-switchport access vlan 10
-```
-
-![Access Port Assignment](https://github.com/user-attachments/assets/6081bdfc-d05b-4a98-b558-c81217a4edb4)
-
-### 8.3 Configure the Trunk Port
-
-```bash
-enable
-configure terminal
+ name Servers
+exit
+interface fa0/1
+ switchport mode access
+ switchport access vlan 10
+interface fa0/2
+ switchport mode access
+ switchport access vlan 20
+interface fa0/3
+ switchport mode access
+ switchport access vlan 30
+interface fa0/4
+ switchport mode access
+ switchport access vlan 40
 interface fa0/24
-switchport mode trunk
-```
-
-```bash
-show interfaces trunk
+ switchport mode trunk
+end
 show vlan brief
+show interfaces trunk
 ```
 
-![Trunk Port Verification](https://github.com/user-attachments/assets/d70fc23b-e802-4edb-857a-96cf1b602b65)
+![Switch VLAN creation](https://github.com/user-attachments/assets/1d700a2f-476e-44e6-80cf-d04815ed8603)
 
-## 9. Router Configuration
+The access-port screenshot below shows a range example. The final `show vlan brief` output is the reference for the individual demo ports.
 
-### 9.1 Enable the Physical Router Interface
+![Access-port configuration example](https://github.com/user-attachments/assets/6081bdfc-d05b-4a98-b558-c81217a4edb4)
 
-```bash
+![Fa0/1 through Fa0/4 assigned to separate VLANs and Fa0/24 trunking with 802.1Q](https://github.com/user-attachments/assets/d70fc23b-e802-4edb-857a-96cf1b602b65)
+
+## Router
+
+I enabled the physical interface and assigned each gateway to a tagged subinterface. The subinterface number matches the VLAN ID for readability. The `encapsulation dot1Q` command determines which tag the router uses.
+
+```text
+enable
+configure terminal
 interface GigabitEthernet0/0/0
-no shutdown
-```
-
-![Router Physical Interface Configuration](https://github.com/user-attachments/assets/46198039-8f69-4ca3-b317-6a29420564f3)
-
-### 9.2 Configure Router Subinterfaces
-
-```bash
+ no shutdown
 interface GigabitEthernet0/0/0.10
-encapsulation dot1Q 10
-ip address 10.50.0.1 255.255.255.128
-
+ encapsulation dot1Q 10
+ ip address 10.50.0.1 255.255.255.128
 interface GigabitEthernet0/0/0.20
-encapsulation dot1Q 20
-ip address 10.50.0.129 255.255.255.192
-
+ encapsulation dot1Q 20
+ ip address 10.50.0.129 255.255.255.192
 interface GigabitEthernet0/0/0.30
-encapsulation dot1Q 30
-ip address 10.50.0.193 255.255.255.224
-
+ encapsulation dot1Q 30
+ ip address 10.50.0.193 255.255.255.224
 interface GigabitEthernet0/0/0.40
-encapsulation dot1Q 40
-ip address 10.50.0.225 255.255.255.240
+ encapsulation dot1Q 40
+ ip address 10.50.0.225 255.255.255.240
+exit
 ```
 
-![Router Subinterface Configuration](https://github.com/user-attachments/assets/76b781cc-a0b5-4c38-9506-9aca288117ed)
+![Physical interface configuration](https://github.com/user-attachments/assets/46198039-8f69-4ca3-b317-6a29420564f3)
 
-![Router Subinterface Verification](https://github.com/user-attachments/assets/c59e1fcf-2e49-4306-95c8-e9008a4c3289)
+![802.1Q subinterface configuration](https://github.com/user-attachments/assets/76b781cc-a0b5-4c38-9506-9aca288117ed)
 
-## 10. DHCP Configuration
+## DHCP
 
-### 10.1 Exclude Gateway Addresses
+I excluded the four gateway addresses before creating the pools. Each pool provides a default router on the same subnet as its clients.
 
-```bash
+```text
 ip dhcp excluded-address 10.50.0.1
 ip dhcp excluded-address 10.50.0.129
 ip dhcp excluded-address 10.50.0.193
 ip dhcp excluded-address 10.50.0.225
-```
-
-![DHCP Excluded Addresses](https://github.com/user-attachments/assets/28552050-da0a-4cea-b87b-cc178ecdc1f6)
-
-### 10.2 Create DHCP Pools
-
-```bash
 ip dhcp pool STUDENTS
-network 10.50.0.0 255.255.255.128
-default-router 10.50.0.1
-
+ network 10.50.0.0 255.255.255.128
+ default-router 10.50.0.1
+ exit
 ip dhcp pool STAFF
-network 10.50.0.128 255.255.255.192
-default-router 10.50.0.129
-
+ network 10.50.0.128 255.255.255.192
+ default-router 10.50.0.129
+ exit
 ip dhcp pool ADMIN
-network 10.50.0.192 255.255.255.224
-default-router 10.50.0.193
-
+ network 10.50.0.192 255.255.255.224
+ default-router 10.50.0.193
+ exit
 ip dhcp pool SERVERS
-network 10.50.0.224 255.255.255.240
-default-router 10.50.0.225
+ network 10.50.0.224 255.255.255.240
+ default-router 10.50.0.225
+end
 ```
 
-![DHCP Pool Configuration](https://github.com/user-attachments/assets/9a8a0574-d846-458c-81d8-180f66953ffe)
+![Gateway exclusions on the router](https://github.com/user-attachments/assets/28552050-da0a-4cea-b87b-cc178ecdc1f6)
 
+![DHCP pool configuration](https://github.com/user-attachments/assets/9a8a0574-d846-458c-81d8-180f66953ffe)
 
-## 11. Testing and Verification
+## Verification
 
-### 11.1 Test Connectivity from PCs
+| Check | Recorded result | What it establishes |
+| --- | --- | --- |
+| `show vlan brief` | Fa0/1 through Fa0/4 map to VLANs 10, 20, 30 and 40 respectively. | The four sample access ports belong to the planned VLANs. |
+| `show interfaces trunk` | Fa0/24 shows 802.1Q trunking. All four project VLANs appear in the forwarding list. | The uplink carries the required VLANs. |
+| `show ip interface brief` | Router subinterfaces .10, .20, .30 and .40 show `up/up`. | All four logical interfaces were active at capture time. |
+| `ping 10.50.0.1` | 4 sent, 4 received, 0 lost. | The source PC could reach the Students gateway during this test. |
 
-![PC Connectivity Test](https://github.com/user-attachments/assets/0931e59f-fd2a-48f4-8174-dd08cfb0dacb)
+![Router subinterfaces showing all four gateway addresses and up/up status](https://github.com/user-attachments/assets/c59e1fcf-2e49-4306-95c8-e9008a4c3289)
 
-![Inter-VLAN Ping Test](https://github.com/user-attachments/assets/451a673b-1e2f-4f73-af0e-5866a44f7ebb)
+![Packet Tracer PC showing four replies from 10.50.0.1](https://github.com/user-attachments/assets/451a673b-1e2f-4f73-af0e-5866a44f7ebb)
 
-## 12. Save the Configuration
+I used ping to test connectivity between VLANs in the simulation. The screenshot above shows the gateway test. It does not identify two client endpoints on different VLANs, so it cannot independently confirm the full routed path.
 
-```bash
-write memory
-````
+### How to verify the complete path
 
-## 13. Summary
+1. Set one Students PC and one Staff PC to DHCP. Run `ipconfig` on each and compare the address, mask and gateway with the table.
+2. Check `show ip dhcp binding` on the router to match each PC to its lease. A configured pool alone does not prove a client received an address.
+3. From each PC, ping its own gateway. Then ping the other PC's current address in both directions. Record the two addresses alongside the results.
+4. If both local gateways respond but the remote host does not, check the host masks and default gateways, then compare the router's connected routes with the VLAN tags on the trunk.
 
-The successful ping tests confirmed that the VLAN assignments were correct, trunking was functioning properly, the router subinterfaces were routing traffic correctly, DHCP was assigning valid addresses, and inter-VLAN communication was successful. After testing, the configurations on both the switch and router were saved using `write memory` so the settings would persist after a reboot.
+I saved the switch and router configurations with `write memory`. The lab covers local routing and DHCP. It does not apply access-control lists between departments or test Internet connectivity.
 
-```
-```
-
-
-
+[Back to the labs](README.md)
